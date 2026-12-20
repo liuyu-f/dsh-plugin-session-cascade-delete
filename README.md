@@ -8,6 +8,9 @@
 **DeepSeek Harness (DSH) 会话删除插件：在侧边栏右键会话标题 → 「删除会话」，彻底删除会话及其子代理会话。**
 **Permanently delete DeepSeek Harness (DSH) sessions — right-click a session title in the sidebar → "Delete session". Fixes the DSH 0.3.x `unauthenticated request` error.**
 
+> **作者说明 / Author's note:** Duan Xianbin, The Hong Kong Polytechnic University — personal open-source contribution, not an official PolyU product.  
+> 个人开源贡献，非香港理工大学官方项目。
+
 > **实测从 `V0.2.0-rc.*` 到 `0.2.2-rc.1` 可用；`0.3.0-rc.3` 上删除链路已实测可用（见下方「DSH 0.3.x 兼容」）。** 槽位名、服务签名会随版本变化，其他版本请自行核对。
 >
 > `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.4.0-0`，DSH 会拦截范围外的版本。
