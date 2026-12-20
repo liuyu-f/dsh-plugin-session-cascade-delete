@@ -5,9 +5,18 @@
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.1-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-> **实测从 `V0.2.0-rc.*` 到 `0.2.2-rc.1` 可用；不出意外将支持 `0.2.2-rc.*` 所有版本。** 槽位名、服务签名会随版本变化，其他版本请自行核对。
+**DeepSeek Harness (DSH) 会话删除插件：在侧边栏右键会话标题 → 「删除会话」，彻底删除会话及其子代理会话。**
+**Permanently delete DeepSeek Harness (DSH) sessions — right-click a session title in the sidebar → "Delete session". Fixes the DSH 0.3.x `unauthenticated request` error.**
+
+> **实测从 `V0.2.0-rc.*` 到 `0.2.2-rc.1` 可用；`0.3.0-rc.3` 上删除链路已实测可用（见下方「DSH 0.3.x 兼容」）。** 槽位名、服务签名会随版本变化，其他版本请自行核对。
 >
-> `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.3.0-0`，DSH 会拦截范围外的版本。
+> `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.4.0-0`，DSH 会拦截范围外的版本。
+
+## DSH 0.3.x 兼容
+
+DSH 0.3.0 起，`Connection.requestRejection()` 被移除，webserver 改为对所有命名路由统一执行来源校验与登录校验（默认策略 `required`），通过后才进入路由处理函数。本插件原先在删除路由里自行调用 `requestRejection()` 检查，在 0.3.x 上会因接口不存在而一律拒绝，界面表现为确认删除后提示「删除失败：unauthenticated request」。
+
+现在改为：`requestRejection()` 存在（DSH < 0.3.0）时仍由插件自行检查并 fail closed；不存在（DSH >= 0.3.0）时交由 webserver 的准入网关把关，处理函数内不再重复拒绝。已在 `0.3.0-rc.3` 上验证：带登录态的删除请求可正常删除会话并清理日志、投影缓存与工作区记账；未认证请求仍被 webserver 以 401 拦下。
 
 简单实用的会话删除工具，在 DeepSeek Harness 中彻底删除会话及其相关数据。
 
@@ -17,6 +26,14 @@
 
 ![侧栏菜单里的「删除会话」](https://raw.githubusercontent.com/liuyu-f/dsh-plugin-session-cascade-delete/main/docs/manual-menu.png)
 ![删除确认弹窗](https://raw.githubusercontent.com/liuyu-f/dsh-plugin-session-cascade-delete/main/docs/manual-confirm.png)
+
+## 使用图解（中 / English）
+
+在侧边栏的会话标题上**点右键**（或点击会话行右侧的 `...`），选择「删除会话」，在确认框中点红色的「删除」。
+
+**Right-click** a session title in the sidebar (or click `...` on the row), choose **Delete session**, then click the red **Delete** in the confirmation dialog.
+
+![使用图解：在会话标题上点右键 → 选择「删除会话」→ 确认「删除」 / Illustrated guide: right-click a session title → Delete session → confirm Delete](docs/usage-guide.png)
 
 ## 安装
 
@@ -49,6 +66,7 @@ dsh plugin --profile desktop add @liuyu-f/dsh-plugin-session-cascade-delete
 | 入口       | 位置                            |
 | ---------- | ------------------------------- |
 | 头部垃圾桶 | 会话标题旁的动作区              |
+| 右键菜单   | 侧栏会话标题上右键 → 「删除会话」 |
 | 菜单项     | 侧栏会话行 "..." → 「删除会话」 |
 | agent 工具 | `session_delete`（参数见下）    |
 
@@ -110,6 +128,23 @@ dsh plugin --profile desktop add @liuyu-f/dsh-plugin-session-cascade-delete
 ## 关于这个插件
 
 `@huanlin/dsh-plugin-session-delete`（[上游仓库](https://github.com/lsz-asd/dsh-plugin-session-delete)）的新 DSH 适配版，改动与增强围绕子代理：级联删除、分支保护、活会话删除、会话 id 两种拼写的处理。维护者文档见 [DEVELOPMENT.md](https://github.com/liuyu-f/dsh-plugin-session-cascade-delete/blob/main/DEVELOPMENT.md)。
+
+## 常见问题 / FAQ
+
+**如何删除 DeepSeek Harness 的会话？ / How do I delete a session in DeepSeek Harness (DSH)?**
+
+在左侧边栏的会话标题上**点右键** → 「删除会话」→ 点红色「删除」。也可以点会话标题栏的垃圾桶按钮，或让 agent 调用 `session_delete`。
+Right-click a session title in the left sidebar → **Delete session** → click the red **Delete**. You can also use the trash icon in the session header, or call the `session_delete` agent tool.
+
+**删除时提示「删除失败：unauthenticated request」怎么办？ / Deleting fails with "unauthenticated request"?**
+
+这是 DSH 0.3.x 移除 `Connection.requestRejection()` 引起的，本修订已修复，见上方[「DSH 0.3.x 兼容」](#dsh-03x-兼容)。
+This is caused by DSH 0.3.x removing `Connection.requestRejection()`. This revision fixes it — see [DSH 0.3.x compatibility](#dsh-03x-兼容) above.
+
+**删父会话会连带删掉子代理会话吗？ / Does deleting a parent session remove its subagent sessions?**
+
+会；分叉（fork）会话不受影响。不想删子代理时，在 `cordis.patch.yml` 里设 `deleteSubagents: false`。
+Yes — forked sessions are never touched. Set `deleteSubagents: false` in `cordis.patch.yml` to keep subagent sessions.
 
 ## 版本
 
