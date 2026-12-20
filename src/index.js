@@ -953,24 +953,28 @@ function readBody(req) {
   })
 }
 
-// The webserver's own contract is "No server-wide TLS, authentication, or origin
-// policy — route owners enforce their own request policy", and an exact route
-// takes precedence over the SPA fallback that would otherwise answer 401. So
-// this route asks the Connection service for its Host/Origin fence and browser
+// Request policy for the delete route, across DSH versions.
+//
+// DSH < 0.3.0: a named route's owner enforced its own policy, so this route
+// asks the Connection service for its Host/Origin fence and browser
 // authentication itself, and FAILS CLOSED: without that service this would be
 // an unauthenticated endpoint that deletes sessions, which is the one outcome
 // worth refusing. The trade is that a web composition without Connection loses
 // the UI delete path; the agent tool is unaffected.
+//
+// DSH >= 0.3.0: Connection.requestRejection() was removed. The webserver now
+// runs the same Host/Origin fence and credential check itself for every named
+// route — the default route policy is `required` — before the handler is
+// invoked, so only an admitted request can reach this function. There is no
+// handler-side check left to perform, and refusing here would reject every
+// legitimate delete with "unauthenticated request".
 function rejectUnauthenticated(ctx, req) {
   const connection = ctx.get('connection')
   if (connection === undefined || connection === null) {
     warn(ctx, 'no connection service; refused an unauthenticated delete request')
     return 401
   }
-  if (typeof connection.requestRejection !== 'function') {
-    warn(ctx, 'connection exposes no requestRejection; refused the delete request')
-    return 401
-  }
+  if (typeof connection.requestRejection !== 'function') return undefined
   try {
     const rejection = connection.requestRejection({ headers: req.headers })
     return rejection === 401 || rejection === 403 ? rejection : undefined
