@@ -961,19 +961,26 @@ function readBody(req) {
 // an unauthenticated endpoint that deletes sessions, which is the one outcome
 // worth refusing. The trade is that a web composition without Connection loses
 // the UI delete path; the agent tool is unaffected.
-function rejectUnauthenticated(ctx, req) {
-  const connection = ctx.get('connection')
-  if (connection === undefined || connection === null) {
-    warn(ctx, 'no connection service; refused an unauthenticated delete request')
-    return 401
-  }
-  if (typeof connection.requestRejection !== 'function') {
-    warn(ctx, 'connection exposes no requestRejection; refused the delete request')
+//
+// DSH 0.2.2-rc.2 replaced `Connection.requestRejection` with
+// `admit(request): PeerAdmission`, which answers `{ peer }` or `{ rejection }`.
+// Checking only for the old member therefore refused every delete on 0.3.x with
+// 401 "unauthenticated request"; both shapes are supported here.
+//
+// `admit()` also resolves `connection.authentication` from the calling fiber, and
+// Cordis guards that access: called from this plugin's own context it throws
+// "cannot get property \"connection.authentication\" without inject". The check
+// therefore runs through a checker built in a scope that declared
+// `connection.authentication`; while that scope does not exist the request is
+// refused, so the fail-closed rule is unchanged.
+function rejectUnauthenticated(ctx, check, req) {
+  if (typeof check !== 'function') {
+    warn(ctx, 'no connection scope; refused an unauthenticated delete request')
     return 401
   }
   try {
-    const rejection = connection.requestRejection({ headers: req.headers })
-    return rejection === 401 || rejection === 403 ? rejection : undefined
+    const rejection = check(req)
+    return rejection === 401 || rejection === 403 || rejection === 503 ? rejection : undefined
   } catch (error) {
     warn(ctx, `connection trust check failed (${String(error?.message ?? error)}); refused the delete request`)
     return 403
@@ -988,6 +995,26 @@ function apply(ctx, config) {
   // on disk. An explicit per-call argument still wins.
   const cascadeByDefault = config?.deleteSubagents !== false
 
+  // Request authentication checker. Built inside a scope that declared the
+  // Connection sub-services Cordis guards, because `admit()` resolves
+  // `connection.authentication` from the calling fiber. `tools` stays the only
+  // hard dependency: without this scope the route refuses the request (401).
+  let admitRequest = null
+  ctx.inject(['connection', 'connection.authentication'], (sub) => {
+    admitRequest = (req) => {
+      const connection = sub.get('connection')
+      if (connection === undefined || connection === null) return 401
+      if (typeof connection.admit === 'function') {
+        return connection.admit({ headers: req.headers, method: req.method })?.rejection
+      }
+      if (typeof connection.requestRejection === 'function') {
+        return connection.requestRejection({ headers: req.headers })
+      }
+      return 401
+    }
+    sub.effect(() => () => { admitRequest = null }, 'session-delete: connection scope')
+  })
+
   // One registration path, not two. `ctx.inject` runs its callback immediately
   // when the service already exists and again if it is ever replaced, and it
   // hands back the child context that owns the service — so the route's
@@ -998,9 +1025,9 @@ function apply(ctx, config) {
       kind: 'exact',
       path: ROUTE_PATH,
       handler: async (req, res) => {
-        const rejection = rejectUnauthenticated(ctx, req)
+        const rejection = rejectUnauthenticated(ctx, admitRequest, req)
         if (rejection !== undefined) {
-          sendJson(res, rejection, { ok: false, error: 'unauthenticated request' })
+          sendJson(res, rejection, { ok: false, error: `unauthenticated request (${rejection})` })
           return
         }
         if (req.method !== 'POST') {

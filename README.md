@@ -3,11 +3,11 @@
 [![npm](https://img.shields.io/npm/v/@liuyu-f/dsh-plugin-session-cascade-delete)](https://www.npmjs.com/package/@liuyu-f/dsh-plugin-session-cascade-delete)
 [![license](https://img.shields.io/npm/l/@liuyu-f/dsh-plugin-session-cascade-delete)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
-[![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.1-blue)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.4-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-> **实测从 `V0.2.0-rc.*` 到 `0.2.2-rc.1` 可用；不出意外将支持 `0.2.2-rc.*` 所有版本。** 槽位名、服务签名会随版本变化，其他版本请自行核对。
+> **实测从 `V0.2.0-rc.*` 到 `0.2.2-rc.1` 可用；界面删除在 `0.3.0-rc.4` 上已验证可用。** 槽位名、服务签名会随版本变化，其他版本请自行核对。
 >
-> `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.3.0-0`，DSH 会拦截范围外的版本。
+> `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.4.0-0`，DSH 会拦截范围外的版本。
 
 简单实用的会话删除工具，在 DeepSeek Harness 中彻底删除会话及其相关数据。
 
