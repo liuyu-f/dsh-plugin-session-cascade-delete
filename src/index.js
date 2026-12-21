@@ -995,24 +995,37 @@ function apply(ctx, config) {
   // on disk. An explicit per-call argument still wins.
   const cascadeByDefault = config?.deleteSubagents !== false
 
-  // Request authentication checker. Built inside a scope that declared the
-  // Connection sub-services Cordis guards, because `admit()` resolves
-  // `connection.authentication` from the calling fiber. `tools` stays the only
-  // hard dependency: without this scope the route refuses the request (401).
+  // Request authentication checker. Outer scope injects `connection` so older
+  // DSH versions (which lack `connection.authentication`) can still run
+  // `requestRejection()`. Newer versions with `admit()` require the inner
+  // `connection.authentication` scope; without it the route stays fail-closed (401).
   let admitRequest = null
-  ctx.inject(['connection', 'connection.authentication'], (sub) => {
+  ctx.inject(['connection'], (connCtx) => {
+    let authCtx = null
+    connCtx.inject(['connection.authentication'], (sub) => {
+      authCtx = sub
+      sub.effect(() => () => { authCtx = null }, 'session-delete: connection.authentication scope')
+    })
+
     admitRequest = (req) => {
-      const connection = sub.get('connection')
+      const scope = authCtx ?? connCtx
+      const connection = scope.get('connection')
       if (connection === undefined || connection === null) return 401
       if (typeof connection.admit === 'function') {
-        return connection.admit({ headers: req.headers, method: req.method })?.rejection
+        if (!authCtx) return 401
+        return connection.admit({
+          headers: req.headers,
+          method: req.method,
+          socket: req.socket,
+          url: req.url,
+        })?.rejection
       }
       if (typeof connection.requestRejection === 'function') {
         return connection.requestRejection({ headers: req.headers })
       }
       return 401
     }
-    sub.effect(() => () => { admitRequest = null }, 'session-delete: connection scope')
+    connCtx.effect(() => () => { admitRequest = null }, 'session-delete: connection scope')
   })
 
   // One registration path, not two. `ctx.inject` runs its callback immediately
