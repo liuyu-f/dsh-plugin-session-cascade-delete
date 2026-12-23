@@ -1175,6 +1175,13 @@ function readBody(req) {
 // therefore runs through a checker built in a scope that declared
 // `connection.authentication`; while that scope does not exist the request is
 // refused, so the fail-closed rule is unchanged.
+//
+// DSH 0.3 also moved admission in front of the handler: a named route resolves
+// its `auth` policy (default `required`) and an admitted request reaches the
+// handler with its Peer as the third argument. On such a server the credential
+// is already verified, so the handler consumes that Peer and skips the
+// in-handler pass; only a server that passes no Peer falls back to the checker
+// above. 0.3.0-rc.5 is the version this was verified on.
 function rejectUnauthenticated(ctx, check, req) {
   if (typeof check !== 'function') {
     warn(ctx, 'no connection scope; refused an unauthenticated delete request')
@@ -1252,8 +1259,13 @@ function apply(ctx, config) {
     sub.effect(() => webServer.register({
       kind: 'exact',
       path: ROUTE_PATH,
-      handler: async (req, res) => {
-        const rejection = rejectUnauthenticated(ctx, admitRequest, req)
+      // `required` is DSH 0.3's default policy for a named route, so declaring it
+      // changes no decision — it states the contract, and an older WebServer
+      // ignores a route field it does not know. Those older servers also pass no
+      // Peer, which is why the fallback below stays.
+      auth: 'required',
+      handler: async (req, res, peer) => {
+        const rejection = peer === undefined ? rejectUnauthenticated(ctx, admitRequest, req) : undefined
         if (rejection !== undefined) {
           sendJson(res, rejection, { ok: false, error: `unauthenticated request (${rejection})` })
           return
