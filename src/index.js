@@ -1036,12 +1036,18 @@ async function purgeOne(ctx, raw, { config, signal } = {}) {
     }
   }
 
-  if (!dirRemoved && !projectionRemoved && !cleanup.workspace && !sessionDetached && !agentDetached) {
-    throw new DeleteError(`session not found: ${raw}`, 404)
-  }
+  // Idempotent delete. A session whose files are already gone — a row an earlier
+  // delete left behind, or a ghost the parent catalog still lists — still
+  // converges here: the tombstone and the removal broadcast are what take the
+  // row out of the UI. Refusing it with 404 did neither, so the row could never
+  // be cleared: the click only reported "session not found", no tombstone was
+  // written, no removal was announced, and the Client's post-delete refresh
+  // never ran.
+  const alreadyGone = !dirRemoved && !projectionRemoved && !cleanup.workspace && !sessionDetached && !agentDetached
 
   return {
     sessionId: raw,
+    alreadyGone,
     wasLive,
     stopped,
     flushed,
