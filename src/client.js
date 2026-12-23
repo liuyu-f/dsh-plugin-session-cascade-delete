@@ -94,6 +94,7 @@ window.__ModuleLoader__.load({
     // service was not ready at apply time.
     let localeService = null
     let uiWorkspaceService = null
+    let sessionListService = null
 
     function builtinLang() {
       if (typeof navigator === 'undefined') return 'zh'
@@ -217,6 +218,46 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // >>> session-delete ghost fix (client)
+    // The Host writes tombstones before it answers, so a fresh projection read
+    // already omits the purged children. What stays stale is this Client's
+    // memory: the parent's held catalog still lists them, and a removed durable
+    // subagent row is only downgraded to "not running" by the list reducer.
+    // Re-read the affected parents' projections and re-pull the list.
+    function refreshCatalogsAfterDelete(deletedSessionId, payload) {
+      try {
+        const sessions = sessionListService
+        if (sessions === null || sessions === undefined) return
+        const removed = new Set([deletedSessionId])
+        for (const child of Array.isArray(payload?.descendants) ? payload.descendants : []) {
+          if (typeof child === 'string') removed.add(child)
+        }
+        const snapshot = sessions.list && typeof sessions.list.getSnapshot === 'function' ? sessions.list.getSnapshot() : undefined
+        const parents = new Set()
+        const addressOf = (id) => {
+          try {
+            const direct = typeof sessions.subagentAddress === 'function' ? sessions.subagentAddress(id) : undefined
+            if (direct && typeof direct.parentSessionId === 'string') return direct.parentSessionId
+          } catch { /* fall through to the list row */ }
+          const row = snapshot && snapshot.byId ? snapshot.byId[id] : undefined
+          return row && typeof row.parentSessionId === 'string' ? row.parentSessionId : undefined
+        }
+        for (const id of removed) {
+          const parent = addressOf(id) ?? (id.startsWith('session-') ? undefined : addressOf(`session-${id}`))
+          if (typeof parent === 'string' && parent.length > 0 && !removed.has(parent)) parents.add(parent)
+        }
+        if (typeof sessions.refreshProjections === 'function') {
+          for (const parent of parents) {
+            Promise.resolve(sessions.refreshProjections(parent)).catch(() => {})
+          }
+        }
+        if (typeof sessions.refresh === 'function') Promise.resolve(sessions.refresh()).catch(() => {})
+      } catch {
+        /* view repair must never surface as an unhandled error in a slot entry */
+      }
+    }
+    // <<< session-delete ghost fix (client)
+
     // --- dialog ------------------------------------------------------------------
 
     function DeleteSessionDialog(props) {
@@ -259,6 +300,7 @@ window.__ModuleLoader__.load({
             }
             setRequest(null)
             repairViewAfterDelete(target.sessionId)
+            refreshCatalogsAfterDelete(target.sessionId, payload)
           })
           .catch((reason) => {
             setBusy(false)
@@ -547,6 +589,13 @@ window.__ModuleLoader__.load({
       if (uiWorkspaceService === null) {
         ctx.inject(['uiWorkspace'], (sub) => {
           uiWorkspaceService = sub.uiWorkspace ?? null
+        })
+      }
+
+      sessionListService = ctx.get('sessions') ?? null
+      if (sessionListService === null) {
+        ctx.inject(['sessions'], (sub) => {
+          sessionListService = sub.sessions ?? null
         })
       }
 

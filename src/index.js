@@ -46,6 +46,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import readline from 'node:readline'
+import zlib from 'node:zlib'
 
 const name = 'session-delete'
 
@@ -555,6 +557,201 @@ function publishRemoved(ctx, sessionId) {
   }
 }
 
+// >>> session-delete ghost fix (host)
+// --- durable catalog tombstones ---------------------------------------------
+//
+// A parent's subagent catalog is an append-only fold over the parent's own
+// log, and the Host has no removal event for it: purging a child's files
+// leaves its `subagent/catalog` fact in the parent, so the parent's UI keeps
+// listing the deleted child. This plugin does not rewrite that log. Every
+// clean purge records the id here instead; the installed
+// `@deepseek-ai/dsh-subagent` catalog wire view is patched to omit
+// tombstoned ids on every read (live, cached, pushed or listed).
+const TOMBSTONE_PARTS = ['storages', 'session-delete', 'deleted-sessions.json']
+
+function tombstoneFile() {
+  return path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), ...TOMBSTONE_PARTS)
+}
+
+function coreSessionId(sessionId) {
+  const core = String(sessionId ?? '').trim().replace(/^session-/, '').toLowerCase()
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(core) ? core : null
+}
+
+// Merge ids into the tombstone file (atomic replace). Returns { ok, file, reason? }.
+function recordTombstones(ctx, ids) {
+  const file = tombstoneFile()
+  const wanted = new Set()
+  for (const id of ids) {
+    const core = coreSessionId(id)
+    if (core !== null) wanted.add(core)
+  }
+  try {
+    if (fs.existsSync(file)) {
+      const existing = JSON.parse(fs.readFileSync(file, 'utf8'))
+      const removed = Array.isArray(existing) ? existing : Array.isArray(existing?.removed) ? existing.removed : []
+      for (const id of removed) {
+        const core = coreSessionId(id)
+        if (core !== null) wanted.add(core)
+      }
+    }
+  } catch (error) {
+    warn(ctx, `tombstone file unreadable, rewriting it: ${String(error?.message ?? error)}`)
+  }
+  if (wanted.size === 0) return { ok: false, file, reason: 'no valid session ids to record' }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, removed: [...wanted].sort() }, null, 2), 'utf8')
+    fs.renameSync(temp, file)
+    return { ok: true, file }
+  } catch (error) {
+    return { ok: false, file, reason: String(error?.message ?? error) }
+  }
+}
+// <<< session-delete ghost fix (host)
+
+// --- one-time migration ------------------------------------------------------
+//
+// Tombstones only cover deletions that happen after this version is installed.
+// A user who deleted subagents earlier still has parent logs naming children
+// whose own logs are gone, and no tombstone for them, so the parent keeps
+// listing them. This scan runs once per DSH_HOME, after activation: it reads
+// `subagent/catalog` facts, tombstones the children that no longer exist, and
+// never touches a session log. `backfillOnStart: false` opts out.
+const BACKFILL_MARKER_PARTS = ['storages', 'session-delete', 'backfill.json']
+const BACKFILL_LOCK_PARTS = ['storages', 'session-delete', 'backfill.lock']
+const BACKFILL_VERSION = 1
+const BACKFILL_DELAY_MS = 5000
+const BACKFILL_LOCK_STALE_MS = 10 * 60 * 1000
+
+function backfillFile(parts) {
+  return path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), ...parts)
+}
+
+// Read one log's catalog child ids; undefined when the payload cannot be read.
+async function catalogChildIds(logFile) {
+  const file = fs.createReadStream(logFile)
+  let input = file
+  if (logFile.endsWith('.zstd')) {
+    if (typeof zlib.createZstdDecompress !== 'function') {
+      file.destroy()
+      return undefined
+    }
+    input = file.pipe(zlib.createZstdDecompress())
+  }
+  const ids = []
+  const lines = readline.createInterface({ input, crlfDelay: Infinity })
+  try {
+    for await (const line of lines) {
+      if (!line.includes('subagent/catalog')) continue
+      let event
+      try {
+        event = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (event?.type !== 'subagent/catalog') continue
+      const id = coreSessionId(event.data?.childId)
+      if (id !== null) ids.push(id)
+    }
+  } finally {
+    lines.close()
+    input.destroy()
+  }
+  return ids
+}
+
+// Session ids that still exist under the sessions root, plus every log to read.
+function scanSessions(root) {
+  const present = new Set()
+  const logs = []
+  for (const project of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!project.isDirectory()) continue
+    const projectDir = path.join(root, project.name)
+    for (const entry of fs.readdirSync(projectDir, { withFileTypes: true })) {
+      const id = coreSessionId(entry.name)
+      if (id !== null) present.add(id)
+      if (!entry.isDirectory()) continue
+      const sessionDir = path.join(projectDir, entry.name)
+      for (const name of fs.readdirSync(sessionDir)) {
+        if (/\.jsonl(\.zstd)?$/.test(name)) logs.push(path.join(sessionDir, name))
+      }
+    }
+  }
+  return { present, logs }
+}
+
+async function runBackfillOnce(ctx) {
+  const marker = backfillFile(BACKFILL_MARKER_PARTS)
+  try {
+    if (JSON.parse(fs.readFileSync(marker, 'utf8'))?.version === BACKFILL_VERSION) return
+  } catch {
+    /* no marker yet, or unreadable: run and rewrite it */
+  }
+  const root = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'sessions')
+  if (!fs.existsSync(root)) return
+
+  const lock = backfillFile(BACKFILL_LOCK_PARTS)
+  let locked = false
+  try {
+    fs.mkdirSync(path.dirname(lock), { recursive: true })
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' })
+      locked = true
+    } catch {
+      // A stale lock means the previous run died; a fresh one means another
+      // process is scanning right now.
+      const age = Date.now() - fs.statSync(lock).mtimeMs
+      if (age < BACKFILL_LOCK_STALE_MS) return
+      fs.writeFileSync(lock, String(process.pid))
+      locked = true
+    }
+
+    const { present, logs } = scanSessions(root)
+    const children = new Set()
+    let unreadable = 0
+    for (const log of logs) {
+      let ids
+      try {
+        ids = await catalogChildIds(log)
+      } catch {
+        // A truncated or foreign payload is unreadable, not fatal: the rest of
+        // the corpus still migrates and the run is recorded.
+        unreadable++
+        continue
+      }
+      if (ids === undefined) {
+        unreadable++
+        continue
+      }
+      for (const id of ids) children.add(id)
+    }
+    const missing = [...children].filter((id) => !present.has(id))
+    if (missing.length > 0) {
+      const recorded = recordTombstones(ctx, missing)
+      if (!recorded.ok) throw new Error(recorded.reason)
+    }
+    fs.writeFileSync(marker, JSON.stringify({
+      version: BACKFILL_VERSION,
+      completedAt: new Date().toISOString(),
+      scannedLogs: logs.length,
+      catalogChildren: children.size,
+      tombstones: missing.length,
+      ...(unreadable === 0 ? {} : { unreadableLogs: unreadable }),
+    }, null, 2))
+    if (missing.length > 0) warn(ctx, `catalog backfill tombstoned ${missing.length} deleted subagent(s)`)
+  } finally {
+    if (locked) {
+      try {
+        fs.rmSync(lock, { force: true })
+      } catch {
+        /* a surviving lock only delays the next attempt */
+      }
+    }
+  }
+}
+
 // --- session discovery (id ⇄ title) -----------------------------------------
 
 // Every session that REALLY EXISTS, with its authoritative title and live agent
@@ -914,6 +1111,10 @@ async function deleteSessionCore(ctx, sessionId, { config, signal, keepDescendan
 
   const report = await purgeOne(ctx, raw, { config, signal })
 
+  // Record what is now gone before anyone is told: the patched catalog view reads this file.
+  const tombstoned = recordTombstones(ctx, [raw, ...removedDescendants.map((entry) => entry.sessionId)])
+  if (!tombstoned.ok) degraded.push({ step: 'catalog-tombstone', detail: tombstoned.reason + ' (' + tombstoned.file + ')' })
+
   // Announced only after a clean delete, so a refused one never makes the row
   // vanish from a connected UI. Each descendant gets its own announcement: a
   // client learns about a removed row only through this event.
@@ -922,6 +1123,7 @@ async function deleteSessionCore(ctx, sessionId, { config, signal, keepDescendan
 
   return {
     ...report,
+    tombstoned: tombstoned.ok,
     descendants: removedDescendants.map((entry) => entry.sessionId),
     removedDescendants,
     descendantsDiscovered,
@@ -994,6 +1196,19 @@ function apply(ctx, config) {
   // `deleteSubagents: false` makes the default delete leave subagent sessions
   // on disk. An explicit per-call argument still wins.
   const cascadeByDefault = config?.deleteSubagents !== false
+
+  // One-time migration for deletions that predate tombstones. Off the activation
+  // path: the scan runs once the plugin is live, writes only tombstones, and
+  // records completion so later starts skip it.
+  if (config?.backfillOnStart !== false) {
+    const timer = setTimeout(() => {
+      void runBackfillOnce(ctx).catch((error) => warn(ctx, `catalog backfill failed: ${String(error?.message ?? error)}`))
+    }, BACKFILL_DELAY_MS)
+    if (typeof timer.unref === 'function') timer.unref()
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => () => { clearTimeout(timer) }, 'session-delete: catalog backfill timer')
+    }
+  }
 
   // Request authentication checker. Outer scope injects `connection` so older
   // DSH versions (which lack `connection.authentication`) can still run
