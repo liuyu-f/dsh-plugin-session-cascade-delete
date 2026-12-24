@@ -233,6 +233,25 @@ window.__ModuleLoader__.load({
           if (typeof child === 'string') removed.add(child)
         }
         const snapshot = sessions.list && typeof sessions.list.getSnapshot === 'function' ? sessions.list.getSnapshot() : undefined
+        // The catalog is the durable record of who owns whom. By the time this runs a
+        // deleted child has neither an address nor a list row, so both lookups miss, no
+        // projection refresh is sent, and the header clears while the subagent panel
+        // keeps the row from its stale catalog. Read the owner back out of the very
+        // catalog this refresh is meant to re-read.
+        const ownerFromCatalog = (id) => {
+          const wanted = String(id === undefined || id === null ? '' : id).replace(/^session-/, '').toLowerCase()
+          const projections = snapshot && snapshot.projectionsBySession
+          if (wanted.length === 0 || projections === null || projections === undefined) return undefined
+          for (const [parentId, block] of Object.entries(projections)) {
+            const entries = block && block.values ? block.values.subagentCatalog : undefined
+            if (!Array.isArray(entries)) continue
+            for (const entry of entries) {
+              const childId = entry && entry.id !== undefined && entry.id !== null ? entry.id : ''
+              if (String(childId).replace(/^session-/, '').toLowerCase() === wanted) return parentId
+            }
+          }
+          return undefined
+        }
         const parents = new Set()
         const addressOf = (id) => {
           try {
@@ -240,7 +259,8 @@ window.__ModuleLoader__.load({
             if (direct && typeof direct.parentSessionId === 'string') return direct.parentSessionId
           } catch { /* fall through to the list row */ }
           const row = snapshot && snapshot.byId ? snapshot.byId[id] : undefined
-          return row && typeof row.parentSessionId === 'string' ? row.parentSessionId : undefined
+          if (row && typeof row.parentSessionId === 'string') return row.parentSessionId
+          return ownerFromCatalog(id)
         }
         for (const id of removed) {
           const parent = addressOf(id) ?? (id.startsWith('session-') ? undefined : addressOf(`session-${id}`))
