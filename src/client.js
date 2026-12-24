@@ -94,6 +94,7 @@ window.__ModuleLoader__.load({
     // service was not ready at apply time.
     let localeService = null
     let uiWorkspaceService = null
+    let sessionListService = null
 
     function builtinLang() {
       if (typeof navigator === 'undefined') return 'zh'
@@ -217,6 +218,76 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // >>> session-delete ghost fix (client)
+    // The Host writes tombstones before it answers, so a fresh projection read
+    // already omits the purged children. What stays stale is this Client's
+    // memory: the parent's held catalog still lists them, and a removed durable
+    // subagent row is only downgraded to "not running" by the list reducer.
+    // Re-read the affected parents' projections and re-pull the list.
+    function refreshCatalogsAfterDelete(deletedSessionId, payload) {
+      try {
+        const sessions = sessionListService
+        if (sessions === null || sessions === undefined) return
+        const removed = new Set([deletedSessionId])
+        for (const child of Array.isArray(payload?.descendants) ? payload.descendants : []) {
+          if (typeof child === 'string') removed.add(child)
+        }
+        const snapshot = sessions.list && typeof sessions.list.getSnapshot === 'function' ? sessions.list.getSnapshot() : undefined
+        // The catalog is the durable record of who owns whom. By the time this runs a
+        // deleted child has neither an address nor a list row, so both lookups miss, no
+        // projection refresh is sent, and the header clears while the subagent panel
+        // keeps the row from its stale catalog. Read the owner back out of the very
+        // catalog this refresh is meant to re-read.
+        const ownerFromCatalog = (id) => {
+          const wanted = String(id === undefined || id === null ? '' : id).replace(/^session-/, '').toLowerCase()
+          const projections = snapshot && snapshot.projectionsBySession
+          if (wanted.length === 0 || projections === null || projections === undefined) return undefined
+          for (const [parentId, block] of Object.entries(projections)) {
+            const entries = block && block.values ? block.values.subagentCatalog : undefined
+            if (!Array.isArray(entries)) continue
+            for (const entry of entries) {
+              const childId = entry && entry.id !== undefined && entry.id !== null ? entry.id : ''
+              if (String(childId).replace(/^session-/, '').toLowerCase() === wanted) return parentId
+            }
+          }
+          return undefined
+        }
+        const parents = new Set()
+        const addressOf = (id) => {
+          try {
+            const direct = typeof sessions.subagentAddress === 'function' ? sessions.subagentAddress(id) : undefined
+            if (direct && typeof direct.parentSessionId === 'string') return direct.parentSessionId
+          } catch { /* fall through to the list row */ }
+          const row = snapshot && snapshot.byId ? snapshot.byId[id] : undefined
+          if (row && typeof row.parentSessionId === 'string') return row.parentSessionId
+          return ownerFromCatalog(id)
+        }
+        for (const id of removed) {
+          const parent = addressOf(id) ?? (id.startsWith('session-') ? undefined : addressOf(`session-${id}`))
+          if (typeof parent === 'string' && parent.length > 0 && !removed.has(parent)) parents.add(parent)
+        }
+        if (typeof sessions.refreshProjections === 'function') {
+          // `SessionManager.refreshProjections()` resolves immediately while the
+          // Session's projections are already `ready` — exactly the state an open
+          // subagent panel leaves behind. Drop that readiness memo so the call
+          // really re-reads the Host, whose view read applies the catalog
+          // tombstones; otherwise the success toast keeps a row the Host no
+          // longer reports.
+          const manager = sessions.manager
+          for (const parent of parents) {
+            try {
+              if (manager && manager.projectionLoads && typeof manager.projectionLoads.delete === 'function') manager.projectionLoads.delete(parent)
+            } catch { /* the refresh below still runs without the memo drop */ }
+            Promise.resolve(sessions.refreshProjections(parent)).catch(() => {})
+          }
+        }
+        if (typeof sessions.refresh === 'function') Promise.resolve(sessions.refresh()).catch(() => {})
+      } catch {
+        /* view repair must never surface as an unhandled error in a slot entry */
+      }
+    }
+    // <<< session-delete ghost fix (client)
+
     // --- dialog ------------------------------------------------------------------
 
     function DeleteSessionDialog(props) {
@@ -259,6 +330,7 @@ window.__ModuleLoader__.load({
             }
             setRequest(null)
             repairViewAfterDelete(target.sessionId)
+            refreshCatalogsAfterDelete(target.sessionId, payload)
           })
           .catch((reason) => {
             setBusy(false)
@@ -547,6 +619,13 @@ window.__ModuleLoader__.load({
       if (uiWorkspaceService === null) {
         ctx.inject(['uiWorkspace'], (sub) => {
           uiWorkspaceService = sub.uiWorkspace ?? null
+        })
+      }
+
+      sessionListService = ctx.get('sessions') ?? null
+      if (sessionListService === null) {
+        ctx.inject(['sessions'], (sub) => {
+          sessionListService = sub.sessions ?? null
         })
       }
 

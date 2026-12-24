@@ -3,9 +3,9 @@
 [![npm](https://img.shields.io/npm/v/@liuyu-f/dsh-plugin-session-cascade-delete)](https://www.npmjs.com/package/@liuyu-f/dsh-plugin-session-cascade-delete)
 [![license](https://img.shields.io/npm/l/@liuyu-f/dsh-plugin-session-cascade-delete)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
-[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.4-blue)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.5-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-> **实测从 `V0.2.0-rc.*` 到 `0.2.2-rc.1` 可用；界面删除在 `0.3.0-rc.4` 上已验证可用。** 槽位名、服务签名会随版本变化，其他版本请自行核对。
+> **实测界面删除在 `0.3.0-rc.5` 上已验证可用**（0.3 起路由鉴权由 WebServer 按 `auth` 策略执行，删除路由声明 `required` 并直接使用准入的 Peer）。槽位名、服务签名会随版本变化，其他版本请自行核对。
 >
 > `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.4.0-0`，DSH 会拦截范围外的版本。
 
@@ -95,9 +95,23 @@ agent 也能删除会话，并在结果里报告实际删掉了什么：
 
 ## 删掉了什么
 
-一次删除会先停止并释放运行中的 Agent 与会话，再清理：会话日志目录 → 投影缓存（缓存行与磁盘文档）→ 工作区记账（所属工作区成员、归档、置顶）→ 子代理会话（由深到浅）→ 通知界面立即移除对应的行。删除后不需要重启 DSH。
+一次删除会先停止并释放运行中的 Agent 与会话，再清理：会话日志目录 → 投影缓存（缓存行与磁盘文档）→ 工作区记账（所属工作区成员、归档、置顶）→ 子代理会话（由深到浅）→ 记录目录墓碑 → 通知界面立即移除对应的行。删除后不需要重启 DSH。
 
 任何一步没做成，都不会静默：结果报告里会有一条 `INCOMPLETE`，列出是哪一步、什么原因。**日志确认删净之后才会动记账**，所以不会出现"删一半、会话掉进未分组"的坏行。
+
+## 子代理删掉了，主会话里还显示？
+
+旧版有这个现象：子代理会话的日志、投影缓存、工作区记账都删干净了，`discover` 也不再列出它，但**父会话的子代理列表 / 面包屑树里那一行还在**，刷新页面也不走。
+
+原因是 DSH 的子代理目录来自父会话日志里 `subagent/catalog` 事件的只增折叠，没有删除事件；插件删的是子会话的文件，父会话日志里"这个孩子存在"的事实没变。客户端又特意不对 durable subagent 的 `api-session/removed` 删行（正常的 agent 释放也发这个事件，历史还要能打开）。
+
+修复拆成三段：插件每次干净删除后记录目录墓碑（`$DSH_HOME/storages/session-delete/deleted-sessions.json`）→ 运行时的目录 `wire.view` 按墓碑过滤 → 客户端删除后主动重拉父会话投影与列表。**升级前已经删过的子代理**由插件首次启动时的一次性迁移补墓碑（后台、只写墓碑、不动日志）。完整根因、补丁与验证清单见 **[docs/subagent-catalog-removal.md](docs/subagent-catalog-removal.md)**。
+
+> 运行时补丁是必须的（DSH 目前没有目录删除事件）。升级/重装 DSH 会覆盖它：
+>
+> ```sh
+> node scripts/patch-dsh-subagent-catalog.mjs --app-root "<DSH 安装目录>/resources/app/dsh"
+> ```
 
 ## 更新与卸载
 
