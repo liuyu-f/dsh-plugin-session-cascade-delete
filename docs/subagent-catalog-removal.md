@@ -77,3 +77,36 @@ node scripts/patch-dsh-subagent-catalog.mjs --app-root "D:/dsh/resources/app/dsh
 - 只隐藏墓碑里有的 id。手工在资源管理器里删日志不走本插件，不会写墓碑；删掉 `storages/session-delete/backfill.json` 后重启，首次启动迁移会补上。
 - 父会话被分叉时，分叉继承的 catalog 事件里同一 childId 也被同一墓碑隐藏（符合预期：那段历史指向的会话已经不存在）。
 - 这是本机补丁，不是 DSH 上游能力。上游若给目录加上正式的删除/失效事件，应改用它并撤掉补丁。
+
+## 第二次根因：删除成功但那一行仍在（客户端重读被 `ready` 短路吃掉）
+
+现象：顶部按钮或行内菜单删除子会话，提示成功，父会话的子代理面板里那一行不消失（刷新页面/重启后才没了）。
+
+宿主侧没有问题：删除路由返回成功时日志目录、投影缓存、工作区记账都已清掉，墓碑已写；宿主每次读 `subagentCatalog` 视图都按墓碑过滤。
+
+问题在客户端的一次「重读」：
+
+1. 宿主不会主动推这一行消失——`dsh-session-projection` 的 `publishView()` 只在投影 **state 变化** 时重算并推帧，删子会话不产生父会话的新事件。
+2. 于是删除成功后客户端调用 `sessions.refreshProjections(parent)` 想重新拉一次；
+3. 但 DSH `SessionManager.refreshProjections(sessionId)` 第一行是
+   `if (this.projectionLoads.get(sessionId)?.state === 'ready') return Promise.resolve()`。
+   父会话面板正开着时它的投影必然是 `ready`，这次调用**立刻完成、不发任何请求**，客户端手里的旧 catalog 原样保留。
+
+修法：调用前撤掉就绪让路标记，让重读真的发生（拿不到内部字段时不抛错、退化为旧行为）：
+
+```js
+const manager = sessions.manager
+...
+if (manager && manager.projectionLoads && typeof manager.projectionLoads.delete === 'function') manager.projectionLoads.delete(parent)
+await sessions.refreshProjections(parent)
+```
+
+修好后：宿主返回的视图已按墓碑过滤，面板随之更新，行即时消失，不需要刷新页面。
+
+验证（离线驱动已安装的 `client.js`，假 store 复刻 DSH 的 `ready` 短路）：
+
+- 未修版：`fetches=0`，旧行仍在（2/3 FAILED）。
+- 已修版：3/3 PASS。
+- 真机：顶部按钮、右键菜单两条入口各删一个子会话，行即时消失，墓碑新增对应 id，会话目录消失。
+
+边界：这处修复依赖客户端 `SessionManager` 的内部字段名 `projectionLoads`（TS private，编译后是普通属性）。DSH 升级若改名，守卫会让它静默退回旧症状；升级后重跑上面的验证。

@@ -267,7 +267,17 @@ window.__ModuleLoader__.load({
           if (typeof parent === 'string' && parent.length > 0 && !removed.has(parent)) parents.add(parent)
         }
         if (typeof sessions.refreshProjections === 'function') {
+          // `SessionManager.refreshProjections()` resolves immediately while the
+          // Session's projections are already `ready` — exactly the state an open
+          // subagent panel leaves behind. Drop that readiness memo so the call
+          // really re-reads the Host, whose view read applies the catalog
+          // tombstones; otherwise the success toast keeps a row the Host no
+          // longer reports.
+          const manager = sessions.manager
           for (const parent of parents) {
+            try {
+              if (manager && manager.projectionLoads && typeof manager.projectionLoads.delete === 'function') manager.projectionLoads.delete(parent)
+            } catch { /* the refresh below still runs without the memo drop */ }
             Promise.resolve(sessions.refreshProjections(parent)).catch(() => {})
           }
         }
