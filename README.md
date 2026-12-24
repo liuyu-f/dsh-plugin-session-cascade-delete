@@ -5,7 +5,7 @@
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
 [![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.5-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-> **实测从 `V0.2.0-rc.*` 到 `0.2.2-rc.1` 可用；界面删除在 `0.3.0-rc.5` 上已验证可用**（0.3 起路由鉴权由 WebServer 按 `auth` 策略执行，删除路由声明 `required` 并直接使用准入的 Peer）。槽位名、服务签名会随版本变化，其他版本请自行核对。
+> **实测界面删除在 `0.3.0-rc.5` 上已验证可用**（0.3 起路由鉴权由 WebServer 按 `auth` 策略执行，删除路由声明 `required` 并直接使用准入的 Peer）。槽位名、服务签名会随版本变化，其他版本请自行核对。
 >
 > `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.4.0-0`，DSH 会拦截范围外的版本。
 
