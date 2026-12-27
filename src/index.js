@@ -48,6 +48,8 @@ import path from 'node:path'
 import os from 'node:os'
 import readline from 'node:readline'
 import zlib from 'node:zlib'
+import { installCatalogFilter } from './catalog-filter.js'
+import { runOfflineNeutralize } from './offline-neutralize.js'
 
 const name = 'session-delete'
 
@@ -1175,11 +1177,11 @@ function readBody(req) {
 // Checking only for the old member therefore refused every delete on 0.3.x with
 // 401 "unauthenticated request"; both shapes are supported here.
 //
-// `admit()` also resolves `connection.authentication` from the calling fiber, and
+// `admit()` also resolves `connection:authentication` from the calling fiber, and
 // Cordis guards that access: called from this plugin's own context it throws
-// "cannot get property \"connection.authentication\" without inject". The check
+// "cannot get property \"connection:authentication\" without inject". The check
 // therefore runs through a checker built in a scope that declared
-// `connection.authentication`; while that scope does not exist the request is
+// `connection:authentication`; while that scope does not exist the request is
 // refused, so the fail-closed rule is unchanged.
 //
 // DSH 0.3 also moved admission in front of the handler: a named route resolves
@@ -1224,15 +1226,15 @@ function apply(ctx, config) {
   }
 
   // Request authentication checker. Outer scope injects `connection` so older
-  // DSH versions (which lack `connection.authentication`) can still run
+  // DSH versions (which lack `connection:authentication`) can still run
   // `requestRejection()`. Newer versions with `admit()` require the inner
-  // `connection.authentication` scope; without it the route stays fail-closed (401).
+  // `connection:authentication` scope; without it the route stays fail-closed (401).
   let admitRequest = null
   ctx.inject(['connection'], (connCtx) => {
     let authCtx = null
-    connCtx.inject(['connection.authentication'], (sub) => {
+    connCtx.inject(['connection:authentication'], (sub) => {
       authCtx = sub
-      sub.effect(() => () => { authCtx = null }, 'session-delete: connection.authentication scope')
+      sub.effect(() => () => { authCtx = null }, 'session-delete: connection:authentication scope')
     })
 
     admitRequest = (req) => {
@@ -1484,6 +1486,113 @@ function apply(ctx, config) {
       }
     },
   })
+
+  // --- online catalog filter --------------------------------------------------
+  // Hide tombstoned children from the parent's `subagentCatalog` projection by
+  // wrapping its wire view at runtime. This replaces the old file patch: it
+  // survives DSH upgrades, never touches a session log, and re-reads the
+  // tombstone file whenever it changes. A composition that exposes no such
+  // projection logs a warning and keeps the old behavior (rows may reappear).
+  let catalogFilterDisposed = false
+  let catalogFilterInstalled = false
+  let catalogFilterWarned = false
+  const tryInstallCatalogFilter = () => {
+    if (catalogFilterDisposed || catalogFilterInstalled) return catalogFilterInstalled
+    if (installCatalogFilter(ctx.get('sessionProjections'))) {
+      catalogFilterInstalled = true
+      return true
+    }
+    return false
+  }
+  tryInstallCatalogFilter()
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['sessionProjections'], () => {
+      if (catalogFilterDisposed) return
+      // Always re-run install (it is idempotent via __sessionDeleteFiltered):
+      // the service may have been replaced and its new wire.view is unfiltered.
+      if (installCatalogFilter(ctx.get('sessionProjections'))) catalogFilterInstalled = true
+    })
+  }
+  if (typeof ctx.on === 'function') {
+    ctx.effect(() => ctx.on('session/created', () => {
+      if (!tryInstallCatalogFilter() && !catalogFilterWarned) {
+        catalogFilterWarned = true
+        warn(ctx, 'subagentCatalog projection is not reachable; tombstoned children may reappear in the parent catalog')
+      }
+    }), 'session-delete: catalog filter on session created')
+    ctx.effect(() => ctx.on('session/event', () => { tryInstallCatalogFilter() }),
+      'session-delete: catalog filter on session event')
+  }
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => { catalogFilterDisposed = true }, 'session-delete: catalog filter lifecycle')
+  }
+
+  if (config?.offlineNeutralize !== false) {
+  // --- offline neutralization (event-driven) ---------------------------------
+  // Tombstones hide deleted children at read time; this clears the catalog
+  // facts from the parent log itself, so an uninstalled or failed plugin no
+  // longer brings them back. Only catalog event lines change; the parent's
+  // header and every other line stay byte-identical. Only non-live parents
+  // whose write lock is free are rewritten; everything else stays pending and
+  // is retried on the next Session event (never on a clock).
+  const offlineLog = (message) => {
+    try { ctx.logger?.info?.(`session-delete: ${message}`) } catch { /* logging must not throw */ }
+  }
+  const pendingParents = new Set()
+  const runOffline = async (only) => {
+    const out = await runOfflineNeutralize(ctx, { only, log: offlineLog })
+    // Keep only parents that are still live/locked; every other outcome
+    // (done, gone, too large, unreadable, no persistence) converges the set.
+    const keep = new Set()
+    for (const result of out.results) {
+      if (result.skipped === 'live' || String(result.skipped ?? '').startsWith('locked')) keep.add(result.id)
+    }
+    if (only) {
+      for (const id of [...pendingParents]) {
+        if ([...only].some((candidate) => coreSessionId(candidate) === coreSessionId(id))) pendingParents.delete(id)
+      }
+    } else {
+      pendingParents.clear()
+    }
+    for (const id of keep) pendingParents.add(id)
+    return out
+  }
+  let offlineScheduled = false
+  const scheduleOffline = () => {
+    if (offlineScheduled) return
+    offlineScheduled = true
+    queueMicrotask(() => {
+      offlineScheduled = false
+      const only = pendingParents.size > 0 ? new Set(pendingParents) : undefined
+      void runOffline(only).catch((error) => warn(ctx, `offline neutralize failed: ${String(error?.message ?? error)}`))
+    })
+  }
+  // Activation is the startup condition; no delay is involved.
+  scheduleOffline()
+  if (typeof ctx.on === 'function') {
+    ctx.effect(() => ctx.on('session/disposed', (session) => {
+      const id = session?.id
+      if (typeof id !== 'string') return
+      // The Session just left the store: its write handle is closing now.
+      pendingParents.add(id)
+      scheduleOffline()
+    }), 'session-delete: offline neutralize on dispose')
+    ctx.effect(() => ctx.on('session/created', () => {
+      if (pendingParents.size > 0) scheduleOffline()
+    }), 'session-delete: offline neutralize on create')
+    ctx.effect(() => ctx.on('agent/disposed', () => {
+      if (pendingParents.size > 0) scheduleOffline()
+    }), 'session-delete: offline neutralize on agent dispose')
+  }
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      // Best effort on shutdown: the process may exit before it settles.
+      if (pendingParents.size > 0) {
+        void runOffline(new Set(pendingParents)).catch(() => { /* shutting down */ })
+      }
+    }, 'session-delete: offline neutralize shutdown')
+  }
+  }
 }
 
 export { apply, inject, name }
