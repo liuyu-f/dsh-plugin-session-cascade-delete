@@ -3,11 +3,11 @@
 [![npm](https://img.shields.io/npm/v/@liuyu-f/dsh-plugin-session-cascade-delete)](https://www.npmjs.com/package/@liuyu-f/dsh-plugin-session-cascade-delete)
 [![license](https://img.shields.io/npm/l/@liuyu-f/dsh-plugin-session-cascade-delete)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
-[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.5-blue)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-0.4.0--rc.1-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-> **实测界面删除在 `0.3.0-rc.5` 上已验证可用**（0.3 起路由鉴权由 WebServer 按 `auth` 策略执行，删除路由声明 `required` 并直接使用准入的 Peer）。槽位名、服务签名会随版本变化，其他版本请自行核对。
+> **已适配 DSH `0.4.0-rc.1`**：删除链路、服务键与鉴权按 0.4.0-rc.1 核对并迁移（`connection:authentication`、`admit()` 等）；子代理墓碑由事件驱动的在线过滤 + 离线中和处理，**墓碑子对话会在重启后清理生效**。
 >
-> `package.json` 的 `engines.dsh` 声明 `>=0.2.0-rc.0 <0.4.0-0`，DSH 会拦截范围外的版本。
+> `package.json` 的 `engines.dsh` 声明 `^0.4.0-rc.1`，DSH 会拦截范围外的版本。
 
 简单实用的会话删除工具，在 DeepSeek Harness 中彻底删除会话及其相关数据。
 
@@ -91,7 +91,21 @@ agent 也能删除会话，并在结果里报告实际删掉了什么：
   config:
     deleteSubagents: false # 默认 true：删父会话时连子代理会话一起删
     sessionsRoot: "" # 可选：覆盖会话日志根目录，默认 $DSH_HOME/sessions
+    offlineNeutralize: true # 默认 true：事件驱动地把墓碑子代理的目录事实从父日志和父缓存里精确移除
 ```
+
+## 子代理墓碑中和（默认开启）
+
+插件会在加载、`session/disposed`、`session/created`、`agent/disposed` 这些事件上，对“已有墓碑子代理”的父会话做一次中和。范围只认墓碑 id：
+
+- 日志：只把 `childId` 在 `deleted-sessions.json` 里的 `subagent/catalog` 事件改成 `plugin:session-delete/removed-catalog` + `ignorable`；父对话的消息、工具调用、未删子代理的 catalog 事实一个不碰，seq/time/data 保持；
+- 投影缓存：只从父会话缓存的 `subagentCatalog` 里移除命中的子代理条目，其他投影（title、permissions、sessionListMetadata…）原样；
+- 父会话处于 live（有写句柄）时跳过，等它 disposed 后再做；
+- 日志和缓存写回前都会留 `.bak-<时间戳>` 备份，原子替换并读回校验。
+
+**墓碑子对话会在重启后清理生效**：因此即使之后禁用、卸载插件或插件失效，已中和的墓碑子代理也不会回到 UI。想要临时关掉它，把 `offlineNeutralize` 设为 `false` 即可。单个父日志超过 64MB 时会跳过自动中和（不报错、不改动），可用离线脚本处理。
+
+仓库里的 `scripts/neutralize-catalog.mjs` 提供同样的离线手动版本（默认 dry-run，`--apply` 才写）。
 
 ## 删掉了什么
 
@@ -107,11 +121,7 @@ agent 也能删除会话，并在结果里报告实际删掉了什么：
 
 修复拆成三段：插件每次干净删除后记录目录墓碑（`$DSH_HOME/storages/session-delete/deleted-sessions.json`）→ 运行时的目录 `wire.view` 按墓碑过滤 → 客户端删除后主动重拉父会话投影与列表。**升级前已经删过的子代理**由插件首次启动时的一次性迁移补墓碑（后台、只写墓碑、不动日志）。完整根因、补丁与验证清单见 **[docs/subagent-catalog-removal.md](docs/subagent-catalog-removal.md)**。
 
-> 运行时补丁是必须的（DSH 目前没有目录删除事件）。升级/重装 DSH 会覆盖它：
->
-> ```sh
-> node scripts/patch-dsh-subagent-catalog.mjs --app-root "<DSH 安装目录>/resources/app/dsh"
-> ```
+> 运行时过滤由插件加载时在内存里包装官方 `subagentCatalog` 的 `wire.view` 完成（`src/catalog-filter.js`），不再修改 DSH 安装文件，也不需要在升级/重装后重打补丁。旧的文件补丁脚本 `scripts/patch-dsh-subagent-catalog.mjs` 仅作旧版 DSH 的降级手段保留。
 
 ## 更新与卸载
 
@@ -129,6 +139,7 @@ dsh plugin --profile desktop add @liuyu-f/dsh-plugin-session-cascade-delete
 
 | 版本  | 变更                                                                                                                                                                      |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1.1.4 | 适配 DSH `0.4.0-rc.1`（`engines.dsh` → `^0.4.0-rc.1`、`connection:authentication`、`admit()` 路由准入）。子代理墓碑改进：在线 `wire.view` 过滤 + 事件驱动的日志/投影缓存精确中和——只动墓碑命中的目录事实，保留未删子代理与其他投影，备份+校验+回滚，保持 zstd 多帧容器。墓碑子对话会在重启后清理生效 |
 | 1.0.9 | 新版菜单桥接：DSH 0.2.2+ 通过官方 `ctx.contextMenus` 注册，删除项位于 Archive 之后；旧版继续使用 legacy slot。新增 `engines.dsh` 兼容范围，并复用同一个删除请求与图标逻辑                |
 | 1.0.8 | 回退 1.0.7 的 `ctx.contextMenus` 适配，恢复 legacy slot；删除项稳定位于「归档会话」之前。遵循 DSH 将 Archive 放在菜单 footer 的官方设计，不为顺序增加生命周期代码                        |
 | 1.0.7 | 适配 DSH 0.2.2 的会话菜单：删除项改由 `ctx.contextMenus` 注册，固定在 Archive 之后；旧版 DSH 仍走 legacy slot。兼容范围更新到 `0.2.2-rc.1`，并补充 agent 删除示例截图                |
