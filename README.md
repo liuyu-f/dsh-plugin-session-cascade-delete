@@ -1,3 +1,6 @@
+# 告知
+此插件本是自用插件(感觉挺好用就开源分享下)，不过目前工作繁忙，不打算继续维护。可能会在几个月后再上心。目前仅靠社区开发者维护。推荐寻找其他合适的在正常维护的插件。目前已知基于此仓库的维护仓库：https://github.com/Squrralfish/dsh-plugin-session-cascade-delete。本人不为该仓库负责，仅因逻辑和使用习惯一脉相通。
+
 # dsh-plugin-session-cascade-delete
 
 [![npm](https://img.shields.io/npm/v/@liuyu-f/dsh-plugin-session-cascade-delete)](https://www.npmjs.com/package/@liuyu-f/dsh-plugin-session-cascade-delete)
