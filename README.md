@@ -3,11 +3,11 @@
 [![npm](https://img.shields.io/npm/v/@liuyu-f/dsh-plugin-session-cascade-delete)](https://www.npmjs.com/package/@liuyu-f/dsh-plugin-session-cascade-delete)
 [![license](https://img.shields.io/npm/l/@liuyu-f/dsh-plugin-session-cascade-delete)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
-[![DSH](https://img.shields.io/badge/DSH-0.4.0--rc.1-blue)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-0.4.0--rc.2-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-> **已适配 DSH `0.4.0-rc.1`**：删除链路、服务键与鉴权按 0.4.0-rc.1 核对并迁移（`connection:authentication`、`admit()` 等）；子代理墓碑由事件驱动的在线过滤 + 离线中和处理，**墓碑子对话会在重启后清理生效**。
+> **已适配 DSH `0.4.0-rc.2`**：删除链路、服务键与鉴权按 0.4.0-rc.2 核对并迁移（`connection:authentication`、`admit()` 等）；子代理墓碑由事件驱动的在线过滤 + 离线中和处理，**墓碑子对话会在重启后清理生效**。
 >
-> `package.json` 的 `engines.dsh` 声明 `^0.4.0-rc.1`，DSH 会拦截范围外的版本。
+> `package.json` 的 `engines.dsh` 声明 `^0.4.0-rc.2`，DSH 会拦截范围外的版本。
 
 简单实用的会话删除工具，在 DeepSeek Harness 中彻底删除会话及其相关数据。
 
@@ -139,10 +139,10 @@ dsh plugin --profile desktop add @liuyu-f/dsh-plugin-session-cascade-delete
 
 | 版本  | 变更                                                                                                                                                                      |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1.1.4 | 适配 DSH `0.4.0-rc.1`（`engines.dsh` → `^0.4.0-rc.1`、`connection:authentication`、`admit()` 路由准入）。子代理墓碑改进：在线 `wire.view` 过滤 + 事件驱动的日志/投影缓存精确中和——只动墓碑命中的目录事实，保留未删子代理与其他投影，备份+校验+回滚，保持 zstd 多帧容器。墓碑子对话会在重启后清理生效 |
+| 1.1.4 | 适配 DSH `0.4.0-rc.2`（`engines.dsh` → `^0.4.0-rc.2`、`connection:authentication`、`admit()` 路由准入）。子代理墓碑改进：在线 `wire.view` 过滤 + 事件驱动的日志/投影缓存精确中和——只动墓碑命中的目录事实，保留未删子代理与其他投影，备份+校验+回滚，保持 zstd 多帧容器。墓碑子对话会在重启后清理生效 |
 | 1.0.9 | 新版菜单桥接：DSH 0.2.2+ 通过官方 `ctx.contextMenus` 注册，删除项位于 Archive 之后；旧版继续使用 legacy slot。新增 `engines.dsh` 兼容范围，并复用同一个删除请求与图标逻辑                |
 | 1.0.8 | 回退 1.0.7 的 `ctx.contextMenus` 适配，恢复 legacy slot；删除项稳定位于「归档会话」之前。遵循 DSH 将 Archive 放在菜单 footer 的官方设计，不为顺序增加生命周期代码                        |
-| 1.0.7 | 适配 DSH 0.2.2 的会话菜单：删除项改由 `ctx.contextMenus` 注册，固定在 Archive 之后；旧版 DSH 仍走 legacy slot。兼容范围更新到 `0.2.2-rc.1`，并补充 agent 删除示例截图                |
+| 1.0.7 | 适配 DSH 0.2.2 的会话菜单：删除项改由 `ctx.contextMenus` 注册，固定在 Archive 之后；旧版 DSH 仍走 legacy slot。兼容范围更新到 `0.2.2-rc.2`，并补充 agent 删除示例截图                |
 | 1.0.6 | 文档：更新 DSH 兼容范围——实测 `V0.2.0-rc.*` 到 `0.2.1-rc.5` 可用，`0.2.1-rc.*` 预期全部可用                                                                               |
 | 1.0.5 | 删除运行中的会话时先释放 Agent 与会话（停止、注销、从会话存储移除），再清理日志与缓存；删除后界面与 `discover` 立即不再列出，无需重启。适配 DSH 0.2.1-rc.2                |
 | 1.0.4 | 文档简化：`DEVELOPMENT.md` 移除发布流程与旧版更新日志，README 去掉钉版本说明；投稿收录清单 [PR #6699](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/6699) |
